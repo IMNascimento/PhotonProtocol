@@ -408,14 +408,11 @@ let preparing = null;
  * Whether a transfer was stopped while it was being prepared.
  *
  * Preparing one waits several times, and the person can press Stop or leave
- * fullscreen during any of them. Whatever was acquired since is given back.
+ * fullscreen during any of them.
  */
 async function abandoned(attempt) {
   if (preparing === attempt) return false;
-  if (!preparing && !running) {
-    releaseWake();
-    await exitFullscreen();
-  }
+  if (!preparing && !running) await exitFullscreen();
   return true;
 }
 
@@ -526,9 +523,15 @@ async function start() {
     return;
   }
 
-  await keepAwake();
-  if (await abandoned(attempt)) return;
+  // Held apart until it is known to be wanted: a lock that arrives late must
+  // not take the place of one a newer transfer is holding.
+  const lock = await requestWake();
+  if (await abandoned(attempt)) {
+    lock?.release().catch(() => {});
+    return;
+  }
 
+  wakeLock = lock;
   preparing = null;
   running = {
     emitter,
@@ -736,12 +739,13 @@ async function enterFullscreen() {
 
 let wakeLock = null;
 
-async function keepAwake() {
+async function requestWake() {
   try {
-    wakeLock = await navigator.wakeLock?.request('screen');
+    return (await navigator.wakeLock?.request('screen')) ?? null;
   } catch {
     // A screen that sleeps halfway through costs the viewer some frames, and
     // the fountain code absorbs exactly that. Not worth an error.
+    return null;
   }
 }
 
