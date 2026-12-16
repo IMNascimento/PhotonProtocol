@@ -144,8 +144,8 @@ impl Emitter {
     pub fn manifest(&self) -> String {
         let manifest = self.transmitter.manifest();
         format!(
-            r#"{{"name":"{}","originalSize":{},"compression":"{:?}","symbolsPerFrame":{}}}"#,
-            manifest.name.replace('"', "\\\""),
+            r#"{{"name":{},"originalSize":{},"compression":"{:?}","symbolsPerFrame":{}}}"#,
+            json_string(&manifest.name),
             manifest.original_size,
             manifest.compression,
             self.transmitter.symbols_per_frame(),
@@ -336,6 +336,23 @@ const fn outcome_name(outcome: FrameOutcome) -> &'static str {
 /// nobody measured.
 fn number(value: Option<f64>) -> String {
     value.map_or_else(|| "null".to_owned(), |value| format!("{value:.2}"))
+}
+
+/// Text as a JSON string, quotes included.
+///
+/// A file name may hold anything but a path separator, and one unescaped
+/// control character makes `JSON.parse` refuse the whole document.
+fn json_string(text: &str) -> String {
+    let escaped: String = text
+        .chars()
+        .map(|character| match character {
+            '"' => "\\\"".to_owned(),
+            '\\' => "\\\\".to_owned(),
+            control if control < ' ' => format!("\\u{:04x}", u32::from(control)),
+            other => other.to_string(),
+        })
+        .collect();
+    format!("\"{escaped}\"")
 }
 
 /// Four corners as JSON, or `null`.
@@ -536,8 +553,8 @@ impl DenseEmitter {
     pub fn manifest(&self) -> String {
         let manifest = self.transmitter.manifest();
         format!(
-            r#"{{"name":"{}","originalSize":{},"compression":"{:?}","bytesPerFrame":{}}}"#,
-            manifest.name.replace('"', "\\\""),
+            r#"{{"name":{},"originalSize":{},"compression":"{:?}","bytesPerFrame":{}}}"#,
+            json_string(&manifest.name),
             manifest.original_size,
             manifest.compression,
             self.transmitter.layout().bytes_per_frame(),
@@ -759,6 +776,20 @@ mod tests {
         assert_eq!(json.matches('{').count(), json.matches('}').count());
         assert_eq!(json.matches('"').count() % 2, 0, "unbalanced quotes in {json}");
         assert!(!json.contains(",,") && !json.contains("[,") && !json.contains(",]"), "{json}");
+    }
+
+    #[test]
+    fn a_file_name_is_escaped_in_the_manifest() {
+        let name = "a\"b\nc\td.txt";
+        let expected = r#"{"name":"a\"b\u000ac\u0009d.txt","#;
+
+        let cells = Emitter::new(name, &[1, 2, 3], 0x01, 4, 1).expect("prepared").manifest();
+        assert!(cells.starts_with(expected), "{cells}");
+
+        let dense = DenseEmitter::new(name, &[1, 2, 3], DENSE_PROFILES[0].id, 1)
+            .expect("prepared")
+            .manifest();
+        assert!(dense.starts_with(expected), "{dense}");
     }
 
     #[test]
