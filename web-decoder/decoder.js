@@ -171,6 +171,15 @@ const t = translator({
     en: 'Reading. Keep the code in the picture; the file is offered by itself when it is complete.',
     pt: 'Lendo. Mantenha o código na imagem; o arquivo aparece sozinho quando estiver completo.',
   },
+  aimNewTransfer: {
+    en: 'The screen is sending a different transfer from the one being received. Press Stop, then start the camera again.',
+    pt: 'A tela está enviando uma transferência diferente da que está sendo recebida. Toque em Parar e ligue a câmera de novo.',
+  },
+  stoppedEarly: {
+    en: 'Stopped before anything was read.',
+    pt: 'Parado antes de ler qualquer coisa.',
+  },
+  hintNewTransfer: { en: 'Another transfer', pt: 'Outra transferência' },
   hintCloser: { en: 'Move closer', pt: 'Chegue mais perto' },
   hintGood: { en: 'Reading', pt: 'Lendo' },
   hintSearching: { en: 'Point at the code', pt: 'Aponte para o código' },
@@ -264,6 +273,17 @@ const REGION_MARGIN = 0.2;
 
 /** Pictures without a code before the whole picture is searched again. */
 const LOST_AFTER = 3;
+
+/**
+ * Pictures in a row that read nothing before both formats are looked for again.
+ *
+ * Looking for both costs more, and a code lost for a moment comes back as what
+ * it was, so this waits for longer than a shaking hand takes.
+ */
+const FORMAT_FORGOTTEN_AFTER = 30;
+
+/** Pictures in a row of another transfer before the person is told. */
+const FOREIGN_AFTER = 15;
 
 /**
  * Whether to send unreadable pictures back to the server that served this page.
@@ -387,6 +407,10 @@ async function start() {
     straddled: 0,
     headerLost: 0,
     cellsLost: 0,
+    // Pictures in a row of a transfer other than the one being received.
+    foreign: 0,
+    // Pictures in a row that nothing was read from.
+    unread: 0,
     sampled: false,
     perCell: null,
     // Which format the pictures are of: 'cells', 'dense', or not yet known.
@@ -585,6 +609,17 @@ function applyReport(report, region) {
       break;
   }
 
+  // A sender that was stopped and started again is another transfer, and none
+  // of its codes will ever be accepted into this one.
+  const read = report.outcome === 'decoded' || report.outcome === 'duplicate';
+  if (read) session.foreign = 0;
+  else if (report.outcome === 'wrongSession') session.foreign += 1;
+
+  // Nor is a code of one format read while only the other is looked for. A
+  // reader may still find corners in it, so what counts is what was read.
+  session.unread = read || report.outcome === 'wrongSession' ? 0 : session.unread + 1;
+  if (session.unread >= FORMAT_FORGOTTEN_AFTER) session.kind = 'unknown';
+
   // Where the code is, in the video's own pixels: what the decoder reported,
   // moved by where the region it was given came from.
   if (report.corners) {
@@ -733,6 +768,11 @@ function drawOverlay(report) {
   context.closePath();
   context.stroke();
 
+  if (session.foreign >= FOREIGN_AFTER) {
+    ui.hint.textContent = t('hintNewTransfer');
+    ui.hint.className = 'viewer-hint warn';
+    return;
+  }
   ui.hint.textContent = close ? t('hintGood') : t('hintCloser');
   ui.hint.className = `viewer-hint ${close ? 'good' : 'warn'}`;
 }
@@ -744,6 +784,10 @@ function drawOverlay(report) {
  * fix, and because it is the only one they can change by moving.
  */
 function updateAim() {
+  if (session.foreign >= FOREIGN_AFTER) {
+    ui.aim.textContent = t('aimNewTransfer');
+    return;
+  }
   if (session.kind === 'dense') {
     if (session.perCell !== null && session.perCell < MINIMUM_PIXELS_PER_MODULE) {
       ui.aim.textContent = t('aimCloserDense', { perCell: session.perCell.toFixed(1) });
@@ -872,8 +916,17 @@ function sendLog(final = null) {
   });
 }
 
+/** Whether a session has ended, or given way to another, since it was begun. */
+function isOver(candidate) {
+  return candidate !== session || candidate.finished;
+}
+
 /** Live capture. */
 async function openCamera() {
+  // Every wait below can outlast the session: the permission prompt stays up
+  // for as long as the person leaves it. A camera granted to a session that is
+  // over has to be given back, because nothing else knows it was opened.
+  const opening = session;
   if (!navigator.mediaDevices?.getUserMedia) {
     concludeFailure(t('cameraInsecure'), true);
     return;
@@ -894,7 +947,7 @@ async function openCamera() {
   let failure = null;
   for (const frameRate of rates) {
     try {
-      session.stream = await navigator.mediaDevices.getUserMedia({
+      opening.stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
           width: { ideal: long },
@@ -908,6 +961,11 @@ async function openCamera() {
     } catch (error) {
       failure = error;
     }
+    if (isOver(opening)) break;
+  }
+  if (isOver(opening)) {
+    opening.stream?.getTracks().forEach((track) => track.stop());
+    return;
   }
   if (failure) {
     concludeFailure(t('cameraFailed', { error: failure?.message ?? String(failure) }), true);
@@ -916,11 +974,13 @@ async function openCamera() {
 
   const track = session.stream.getVideoTracks()[0];
   await sharpen(track);
+  if (isOver(opening)) return;
   session.cameraRate = Math.round(track.getSettings?.().frameRate ?? 0) || null;
 
   ui.viewer.classList.remove('hidden');
   ui.preview.srcObject = session.stream;
   await ui.preview.play().catch(() => {});
+  if (isOver(opening)) return;
 
   const width = ui.preview.videoWidth;
   const height = ui.preview.videoHeight;
@@ -1229,6 +1289,12 @@ function stopSources() {
 
 function stop() {
   if (!session || session.finished) return;
+  if (!session.source) {
+    // Still loading the protocol: there is no source to stop, and a collector
+    // that is not ready does not answer.
+    concludeFailure(t('stoppedEarly'), true);
+    return;
+  }
   say(t('stopping'));
   ui.player.pause();
   session.stream?.getTracks?.().forEach((track) => track.stop());
