@@ -957,9 +957,7 @@ mod tests {
         let top = 0;
         let value = alphabet.join(blue, top);
         let mut sample = render_ideal(alphabet, value);
-        for index in SHAPE_SUBCELLS / 2..SHAPE_SUBCELLS {
-            sample.sub[index] = Rgbf::new(0.3, 0.3, 0.3);
-        }
+        sample.sub[SHAPE_SUBCELLS / 2..].fill(Rgbf::new(0.3, 0.3, 0.3));
 
         let lumas = sample.lumas();
         let upper: f32 = lumas[..SHAPE_SUBCELLS / 2].iter().sum();
