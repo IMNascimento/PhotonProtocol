@@ -282,7 +282,10 @@ const LOST_AFTER = 3;
  */
 const FORMAT_FORGOTTEN_AFTER = 30;
 
-/** Pictures in a row of another transfer before the person is told. */
+/**
+ * Pictures of another transfer, with none of this one between them, before the
+ * person is told.
+ */
 const FOREIGN_AFTER = 15;
 
 /**
@@ -407,7 +410,7 @@ async function start() {
     straddled: 0,
     headerLost: 0,
     cellsLost: 0,
-    // Pictures in a row of a transfer other than the one being received.
+    // Pictures of another transfer since the last one of this transfer.
     foreign: 0,
     // Pictures in a row that nothing was read from.
     unread: 0,
@@ -415,6 +418,8 @@ async function start() {
     perCell: null,
     // Which format the pictures are of: 'cells', 'dense', or not yet known.
     kind: 'unknown',
+    // Which format the transfer is in, once any of it has been read.
+    format: null,
     tilesRead: 0,
     tilesSeen: 0,
     tilesAgain: 0,
@@ -502,10 +507,20 @@ function onReaderMessage(reader, message) {
       reader.busy = false;
       const { summary, region } = message;
 
-      if (summary.kind === 'dense' && summary.located) session.kind = 'dense';
+      // A transfer does not change format halfway, so a code of the other one
+      // belongs to somebody else. The collector keeps a receiver for each and
+      // would take it for a new transfer.
+      const format = summary.kind === 'dense' ? 'dense' : 'cells';
+      const readable = format === 'dense' ? summary.tilesRead > 0 : summary.outcome === 'opened';
+      const foreign = readable && session.format !== null && session.format !== format;
+
+      if (foreign) {
+        summary.outcome = 'wrongSession';
+        session.kind = 'unknown';
+      } else if (summary.kind === 'dense' && summary.located) session.kind = 'dense';
       else if (summary.outcome === 'opened') session.kind = 'cells';
 
-      if (message.reading) {
+      if (message.reading && !foreign) {
         // Read as far as it goes here. Whether it decoded, and what it carried,
         // is for the collector to say.
         session.awaiting.set(message.id, { summary, region });
@@ -554,6 +569,9 @@ function onCollectorMessage(entry, message) {
 
       // What the reader measured, with what the collector made of it.
       const report = { ...waiting.summary, ...message.report };
+      if (report.outcome === 'decoded' || report.outcome === 'duplicate') {
+        session.format ??= waiting.summary.kind === 'dense' ? 'dense' : 'cells';
+      }
       if (report.outcome === 'decoded' && waiting.summary.kind !== 'dense') {
         session.locked ??= waiting.summary.session;
         session.decoded.push(report.sequence);
@@ -1289,9 +1307,10 @@ function stopSources() {
 
 function stop() {
   if (!session || session.finished) return;
-  if (!session.source) {
-    // Still loading the protocol: there is no source to stop, and a collector
-    // that is not ready does not answer.
+  if (!session.source || session.source === 'opening') {
+    // Nothing has been read, so there is nothing to ask the collector, which
+    // may not be ready to answer. Ending the session here is also what has a
+    // camera that is granted later given back.
     concludeFailure(t('stoppedEarly'), true);
     return;
   }

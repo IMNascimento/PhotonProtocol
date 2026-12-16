@@ -31,8 +31,7 @@ let reader = null;
 let denseReader = null;
 let receiver = null;
 let denseReceiver = null;
-// The receiver whose file the page has been told of.
-let described = null;
+let described = false;
 let slowdown = 1;
 let canvas = null;
 
@@ -160,10 +159,10 @@ function absorb(message) {
 
   // The name and size arrive with the first manifest, and the page wants them
   // once.
-  if (described !== into && report.needed > 0) {
+  if (!described && report.needed > 0) {
     report.name = into.fileName();
     report.size = into.fileSize();
-    described = into;
+    described = true;
   }
 
   self.postMessage({ type: 'report', id: message.id, report });
@@ -183,7 +182,7 @@ self.onmessage = async (event) => {
           // frames, which say which profile drew them.
           receiver = new Receiver(undefined);
           denseReceiver = new DenseReceiver();
-          described = null;
+          described = false;
         } else {
           reader = new Reader();
           denseReader = new DenseReader();
