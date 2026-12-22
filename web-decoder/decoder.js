@@ -476,6 +476,16 @@ function readersInUse() {
   return session.kind === 'dense' ? readers : readers.slice(0, READERS);
 }
 
+/**
+ * The format a reader is told to look for.
+ *
+ * Only the search is widened when nothing has been read for a while. What the
+ * code last looked like still decides what the person is told to do about it.
+ */
+function formatToLookFor() {
+  return session.unread >= FORMAT_FORGOTTEN_AFTER ? 'unknown' : session.kind;
+}
+
 /** Opens the source once every worker has loaded the protocol. */
 function beginWhenReady() {
   if (!session || session.source) return;
@@ -525,7 +535,13 @@ function onReaderMessage(reader, message) {
         // is for the collector to say.
         session.awaiting.set(message.id, { summary, region });
         collector.worker.postMessage(
-          { type: 'absorb', id: message.id, reading: message.reading, dense: message.dense },
+          {
+            type: 'absorb',
+            id: message.id,
+            reading: message.reading,
+            dense: message.dense,
+            readable,
+          },
           [message.reading],
         );
       } else {
@@ -569,8 +585,12 @@ function onCollectorMessage(entry, message) {
 
       // What the reader measured, with what the collector made of it.
       const report = { ...waiting.summary, ...message.report };
+      const format = waiting.summary.kind === 'dense' ? 'dense' : 'cells';
       if (report.outcome === 'decoded' || report.outcome === 'duplicate') {
-        session.format ??= waiting.summary.kind === 'dense' ? 'dense' : 'cells';
+        session.format ??= format;
+      } else if (report.outcome === 'wrongSession' && session.format !== format) {
+        // Read before the format was settled, and it had set what to look for.
+        session.kind = 'unknown';
       }
       if (report.outcome === 'decoded' && waiting.summary.kind !== 'dense') {
         session.locked ??= waiting.summary.session;
@@ -636,7 +656,6 @@ function applyReport(report, region) {
   // Nor is a code of one format read while only the other is looked for. A
   // reader may still find corners in it, so what counts is what was read.
   session.unread = read || report.outcome === 'wrongSession' ? 0 : session.unread + 1;
-  if (session.unread >= FORMAT_FORGOTTEN_AFTER) session.kind = 'unknown';
 
   // Where the code is, in the video's own pixels: what the decoder reported,
   // moved by where the region it was given came from.
@@ -1146,7 +1165,7 @@ function grab(element) {
     height: region.h,
     region,
     diagnose,
-    kind: session.kind,
+    kind: formatToLookFor(),
     taken: taken(),
     session: session.locked,
   };
