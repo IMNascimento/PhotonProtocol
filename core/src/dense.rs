@@ -2510,6 +2510,8 @@ pub struct DenseReceiver {
     known: Vec<Vec<Known>>,
     unread: Vec<Waiting>,
     pictures: u64,
+    /// Whether any picture had a frame in it.
+    located: bool,
 }
 
 /// Symbols to hold before the manifest arrives. Bounded because it is filled
@@ -2549,6 +2551,7 @@ impl DenseReceiver {
             ..DenseReport::default()
         };
         self.pictures += 1;
+        self.located |= reading.located;
 
         for tile in &reading.tiles {
             self.accept(tile, &mut report);
@@ -2688,7 +2691,15 @@ impl DenseReceiver {
     /// and how many are short, a decompression failure, or a digest mismatch.
     pub fn finish(&mut self) -> Result<(String, Vec<u8>)> {
         let Some(manifest) = self.manifest.clone() else {
-            return Err(Error::NoManifest);
+            // The stage that gave up (`SPEC.md` §9.2). A session is known from
+            // the first tile that is read.
+            return Err(if !self.located {
+                Error::NoFinders
+            } else if self.session.is_none() {
+                Error::FrameFecFailed
+            } else {
+                Error::NoManifest
+            });
         };
         let Some(transport) = self.transport.as_mut() else {
             return Err(Error::NoManifest);
@@ -2827,6 +2838,27 @@ mod tests {
         let reading = DenseReader::new().read(&turned);
         assert!(reading.located);
         assert_eq!(reading.tiles.len(), profile.tiles() as usize);
+    }
+
+    #[test]
+    fn a_failure_names_the_stage_the_pictures_reached() {
+        let profile = &DENSE_PROFILES[0];
+        let mut sender = DenseTransmitter::new("g.bin", &noise(9_000), profile, 6).expect("made");
+        let read = DenseReader::new().read(&sender.next_frame(3));
+        assert_eq!(read.tiles.len(), profile.tiles() as usize);
+
+        let failure = |reading: &DenseReading| {
+            let mut receiver = DenseReceiver::new();
+            receiver.absorb(reading);
+            receiver.finish().expect_err("nothing to finish")
+        };
+
+        assert_eq!(failure(&DenseReading::default()), Error::NoFinders);
+        let unread = DenseReading { tiles: Vec::new(), ..read.clone() };
+        assert_eq!(failure(&unread), Error::FrameFecFailed);
+        let mut bare = read;
+        bare.tiles.retain(|tile| tile.kind != tile_kind::MANIFEST);
+        assert_eq!(failure(&bare), Error::NoManifest);
     }
 
     #[test]
