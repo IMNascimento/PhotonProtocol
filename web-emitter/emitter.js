@@ -183,6 +183,14 @@ const DENSE_MIN_MODULE_PX = 2;
 /** Profile descriptions, as the protocol reports them. */
 let PROFILES = [];
 
+/**
+ * How long after the start button a press on the code is not one to stop.
+ *
+ * The code takes the place of the button at once, so the second press of a
+ * double click on the button lands on it.
+ */
+const DOUBLE_CLICK_MS = 500;
+
 /** The running emission, or null. */
 let running = null;
 
@@ -422,7 +430,7 @@ async function start() {
   if (!file) return;
 
   const profile = PROFILES[ui.profile.selectedIndex];
-  const attempt = { profile, fullscreen: false };
+  const attempt = { profile, fullscreen: false, began: performance.now() };
   preparing = attempt;
 
   // Show the stage and go fullscreen *before* measuring. The box the code has
@@ -774,6 +782,7 @@ ui.stop.addEventListener('click', stop);
 // A dense code has the whole screen, and the bar with the button on it is not
 // drawn over it.
 ui.canvas.addEventListener('click', () => {
+  if (preparing && performance.now() - preparing.began < DOUBLE_CLICK_MS) return;
   if ((running ?? preparing)?.profile.dense) stop();
 });
 
