@@ -490,6 +490,14 @@ function onReaderMessage(reader, message) {
           [message.reading],
         );
       } else {
+        if (message.unopened) {
+          // For the collector to know of, and not to wait for: an answer that
+          // came after later pictures would put the code back where it was.
+          collector.worker.postMessage(
+            { type: 'absorb', id: message.id, reading: message.unopened, dense: false },
+            [message.unopened],
+          );
+        }
         session.reading.delete(message.id);
         applyReport(summary, region);
         sendCapture(summary);
