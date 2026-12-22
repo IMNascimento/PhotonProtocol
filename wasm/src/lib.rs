@@ -365,6 +365,8 @@ fn corners_json(corners: Option<[photon_core::Point; 4]>) -> String {
 pub struct Reader {
     inner: CoreReceiver,
     held: Option<(RgbImage, FrameOpening)>,
+    /// What a frame that could not be opened amounts to, packed.
+    unopened: Vec<u8>,
 }
 
 impl Default for Reader {
@@ -379,7 +381,7 @@ impl Reader {
     #[wasm_bindgen(constructor)]
     #[must_use]
     pub fn new() -> Self {
-        Self { inner: CoreReceiver::new(), held: None }
+        Self { inner: CoreReceiver::new(), held: None, unopened: Vec::new() }
     }
 
     /// Finds the frame in a picture and reads its header.
@@ -392,7 +394,7 @@ impl Reader {
     /// Returns a message if the buffer does not match the stated dimensions.
     pub fn open(&mut self, rgba: Vec<u8>, width: u32, height: u32) -> Result<String, JsValue> {
         let image = picture_from(rgba, width, height).map_err(to_js)?;
-        self.held = None;
+        self.release();
 
         let Some(opening) = self.inner.open(&image) else {
             return Ok(r#"{"outcome":"notLocated"}"#.to_owned());
@@ -421,24 +423,32 @@ impl Reader {
 
         if opening.outcome == FrameOutcome::Decoded {
             self.held = Some((image, opening));
+        } else {
+            // Nothing more will be read from the picture, which is megabytes.
+            self.unopened = self.inner.read(&image, &opening).to_bytes();
         }
         Ok(summary)
     }
 
     /// Reads the payload of the picture last opened.
     ///
+    /// A frame whose header would not read has no payload to go on to, and
+    /// comes back as that and nothing more. A receiver told of it can say how
+    /// far the pictures got.
+    ///
     /// Returns the reading packed for [`Receiver::absorb`], or nothing if no
     /// picture is being held.
     pub fn read(&mut self) -> Vec<u8> {
-        self.held
-            .take()
-            .map(|(image, opening)| self.inner.read(&image, &opening).to_bytes())
-            .unwrap_or_default()
+        self.held.take().map_or_else(
+            || core::mem::take(&mut self.unopened),
+            |(image, opening)| self.inner.read(&image, &opening).to_bytes(),
+        )
     }
 
     /// Lets go of the picture last opened without reading it.
     pub fn release(&mut self) {
         self.held = None;
+        self.unopened.clear();
     }
 }
 
@@ -819,6 +829,44 @@ mod tests {
 
         assert!(receiver.is_complete(), "the transfer never completed");
         assert_eq!(receiver.finish().expect("finished"), file);
+    }
+
+    #[test]
+    fn a_frame_whose_header_will_not_read_still_reaches_the_receiver() {
+        // Without it the receiver would say that no code was ever found.
+        let mut emitter = Emitter::new("torn.bin", &[7; 900], 0x01, 8, 5).expect("prepared");
+        let side = emitter.side();
+        let mut rgba = emitter.next_frame().expect("painted");
+
+        // Grey over both copies of the header (`SPEC.md` §4.2.6).
+        let grid = ProfileId::P1Conservative.profile().grid;
+        let rows = 320u32.div_ceil(grid - 16);
+        let quiet = photon_core::frame::QUIET_ZONE_CELLS;
+        for y in 0..side {
+            for x in 0..side {
+                let (row, col) = ((y / 8).wrapping_sub(quiet), (x / 8).wrapping_sub(quiet));
+                let banded =
+                    (2..2 + rows).contains(&row) || (grid - 2 - rows..grid - 2).contains(&row);
+                if banded && (8..grid - 8).contains(&col) {
+                    let at = ((y * side + x) * 4) as usize;
+                    rgba[at..at + 3].fill(128);
+                }
+            }
+        }
+
+        let mut reader = Reader::new();
+        let summary = reader.open(rgba, side, side).expect("opened");
+        assert!(summary.contains("\"outcome\":\"headerUnreadable\""), "{summary}");
+        assert!(reader.held.is_none(), "a picture with no more to read was kept");
+
+        // Through the core, because the binding's own error type only exists in
+        // a browser.
+        let reading = FrameReading::from_bytes(&reader.read()).expect("a reading");
+        let mut receiver = CoreReceiver::new();
+        receiver.absorb(reading);
+        let error = receiver.finish().expect_err("nothing to finish");
+        assert_eq!(error.code(), "E_HEADER_UNRECOVERABLE");
+        assert!(reader.read().is_empty(), "the same frame was handed over twice");
     }
 
     #[test]

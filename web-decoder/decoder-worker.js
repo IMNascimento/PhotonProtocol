@@ -31,6 +31,10 @@ let reader = null;
 let denseReader = null;
 let receiver = null;
 let denseReceiver = null;
+// For each format, codes found in the pictures and codes that were read, for
+// telling which of the two to ask how the transfer went.
+const cellsTally = { found: 0, read: 0 };
+const denseTally = { found: 0, read: 0 };
 let described = false;
 let slowdown = 1;
 let canvas = null;
@@ -50,6 +54,18 @@ function deliver(from) {
   self.postMessage({ type: 'done', name, bytes: bytes.buffer }, [bytes.buffer]);
   receiver = null;
   denseReceiver = null;
+}
+
+/**
+ * Whether the pictures were of a dense code.
+ *
+ * Something that merely resembles a code of one format can turn up among the
+ * codes of the other, so one that was read counts for more than any number
+ * that were only found, and after that the more frequent.
+ */
+function mostlyDense() {
+  if (denseTally.read !== cellsTally.read) return denseTally.read > cellsTally.read;
+  return denseTally.found > cellsTally.found;
 }
 
 /**
@@ -117,6 +133,7 @@ function readPicture(message) {
 function readCells(message, rgba, began) {
   const summary = JSON.parse(reader.open(rgba, message.width, message.height));
   let reading = null;
+  let unopened = null;
 
   if (summary.outcome === 'opened') {
     if (message.session !== null && summary.session !== message.session) {
@@ -134,7 +151,11 @@ function readCells(message, rgba, began) {
       self.postMessage({ type: 'opened', id: message.id, sequence: summary.sequence });
       reading = reader.read().buffer;
     }
-  } else if (message.diagnose && summary.outcome === 'notLocated') {
+  } else if (summary.outcome !== 'notLocated') {
+    // There is no more to read, but the collector has to know that a code was
+    // found, or it would end by saying that none was.
+    unopened = reader.read().buffer;
+  } else if (message.diagnose) {
     // When nothing is being found, occasionally ask why. It costs another
     // detection pass, so it is only worth doing while the answer would change
     // what the person watching should do.
@@ -145,8 +166,8 @@ function readCells(message, rgba, began) {
   summary.decodeMs = performance.now() - began;
 
   self.postMessage(
-    { type: 'read', id: message.id, summary, reading, region: message.region },
-    reading ? [reading] : [],
+    { type: 'read', id: message.id, summary, reading, unopened, region: message.region },
+    [reading, unopened].filter(Boolean),
   );
 }
 
@@ -156,6 +177,10 @@ function absorb(message) {
   const began = performance.now();
   const report = JSON.parse(into.absorb(new Uint8Array(message.reading)));
   report.absorbMs = performance.now() - began;
+
+  const tally = message.dense ? denseTally : cellsTally;
+  tally.found += 1;
+  if (report.outcome === 'decoded' || report.outcome === 'duplicate') tally.read += 1;
 
   // The name and size arrive with the first manifest, and the page wants them
   // once.
@@ -205,8 +230,10 @@ self.onmessage = async (event) => {
         // has is what it has, and the protocol's own message says which stage
         // it fell short at and by how much.
         try {
-          // Whichever of the two has been told what file this is.
-          deliver(denseReceiver.fileName() === undefined ? receiver : denseReceiver);
+          // Whichever of the two has been told what file this is, or failing
+          // that the one of the format the pictures were in.
+          const named = [denseReceiver, receiver].find((from) => from.fileName() !== undefined);
+          deliver(named ?? (mostlyDense() ? denseReceiver : receiver));
         } catch (error) {
           self.postMessage({ type: 'failed', message: String(error) });
         }

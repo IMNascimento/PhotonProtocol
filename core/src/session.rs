@@ -1018,6 +1018,12 @@ impl Receiver {
             if self.frames_headered == 0 {
                 return Err(Error::HeaderUnrecoverable);
             }
+            // Not one payload came through, whether it was past repair or two
+            // codes at once, so what is missing is not the manifest in
+            // particular.
+            if self.seen_frames.is_empty() {
+                return Err(Error::FrameFecFailed);
+            }
             return Err(Error::NoManifest);
         }
 
@@ -1635,6 +1641,41 @@ mod tests {
         assert_eq!(rx.accept_image(&blank).outcome, FrameOutcome::NotLocated);
         assert_eq!(rx.finish().unwrap_err(), Error::NoFinders);
         assert_eq!(rx.stage_counts(), (1, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_failure_names_the_stage_the_frames_reached() {
+        let profile = ProfileId::P1Conservative;
+        let mut tx = Transmitter::new("stage.bin", &sample_file(6_000), profile, 23).unwrap();
+        let read = Receiver::for_profile(profile).examine(&tx.next_frame(8).unwrap().image);
+        assert_eq!(read.outcome, FrameOutcome::Decoded);
+
+        let failure = |readings: &[&FrameReading]| {
+            let mut rx = Receiver::for_profile(profile);
+            for &reading in readings {
+                rx.absorb(reading.clone());
+            }
+            rx.finish().unwrap_err()
+        };
+
+        let mut headerless = read.clone();
+        headerless.outcome = FrameOutcome::HeaderUnreadable;
+        headerless.header = None;
+        assert_eq!(failure(&[&headerless]), Error::HeaderUnrecoverable);
+
+        let mut unrepaired = read.clone();
+        unrepaired.outcome = FrameOutcome::PayloadUnrecoverable;
+        unrepaired.units.clear();
+        assert_eq!(failure(&[&headerless, &unrepaired]), Error::FrameFecFailed);
+
+        let mut straddled = unrepaired.clone();
+        straddled.outcome = FrameOutcome::Straddled;
+        assert_eq!(failure(&[&straddled]), Error::FrameFecFailed);
+
+        // A payload that did come through, without the manifest in it.
+        let mut bare = read;
+        bare.units.retain(|unit| unit.kind != unit_type::MANIFEST);
+        assert_eq!(failure(&[&unrepaired, &bare]), Error::NoManifest);
     }
 
     #[test]
