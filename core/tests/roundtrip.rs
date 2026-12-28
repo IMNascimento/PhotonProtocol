@@ -105,6 +105,32 @@ fn a_document_survives_a_distorted_channel_the_receiver_locates_itself() {
 }
 
 #[test]
+fn a_grayscale_image_keeps_its_dimensions_and_pixels() {
+    // A binary PGM with two flat bands between the compression samples.
+    let mut pixels = opaque(320 * 320);
+    for row in [103, 212] {
+        pixels[row * 320..(row + 5) * 320].fill(0);
+    }
+    let mut image = b"P5\n320 320\n255\n".to_vec();
+    image.extend_from_slice(&pixels);
+    let (algorithm, packed) = photon_core::file::compress(&image);
+    assert_eq!(algorithm, photon_core::file::Compression::Brotli);
+    assert!(packed.len() < 100_000);
+
+    let (received, _, _) = transfer(
+        "bands.pgm",
+        &image,
+        ProfileId::P2Standard,
+        &Channel::severity(0.2),
+        8,
+        60,
+        Locate::ByDetection,
+    )
+    .expect("image transfer completed");
+    assert_eq!(received, image);
+}
+
+#[test]
 fn detection_costs_nothing_a_known_transform_would_have_saved() {
     // Detection recovers the transform from the image alone. If it were even a
     // fraction of a cell out, frames would start failing that succeed when the
