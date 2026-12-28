@@ -525,7 +525,9 @@ async function start() {
   };
 
   ui.facts.name.textContent = manifest.name;
-  ui.facts.size.textContent = bytes(manifest.originalSize);
+  ui.facts.size.textContent = manifest.payloadSize < manifest.originalSize
+    ? `${bytes(manifest.originalSize)} → ${bytes(manifest.payloadSize)}`
+    : bytes(manifest.originalSize);
   ui.facts.compression.textContent = manifest.compression;
   ui.facts.frame.textContent = t('frameFact', { width, height, cellPx });
   ui.facts.pass.textContent = t('passFact', {

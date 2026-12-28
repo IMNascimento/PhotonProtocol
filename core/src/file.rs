@@ -332,6 +332,12 @@ impl Manifest {
         Ok(Self { compression, original_size, sha256, oti, name })
     }
 
+    /// File bytes carried by RaptorQ after compression, before error correction.
+    #[must_use]
+    pub fn payload_size(&self) -> u64 {
+        raptorq::ObjectTransmissionInformation::deserialize(&self.oti).transfer_length()
+    }
+
     /// Bytes this manifest occupies.
     #[must_use]
     pub fn encoded_len(&self) -> usize {
@@ -451,6 +457,7 @@ mod tests {
         let encoded = manifest.encode().unwrap();
         assert_eq!(Manifest::decode(&encoded).unwrap(), manifest);
         assert_eq!(manifest.encoded_len(), encoded.len());
+        assert_eq!(manifest.payload_size(), 524_288);
     }
 
     #[test]
