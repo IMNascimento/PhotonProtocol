@@ -12,6 +12,8 @@
 //! and a decompressed size — one of which will be used to write to a disk and
 //! the other to allocate memory.
 
+mod rle;
+
 use std::io::Write;
 
 use sha2::{Digest, Sha256};
@@ -112,14 +114,19 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Compresses a payload when Brotli saves at least 2% of the original size.
+/// Keeps the smallest lossless payload that meets the protocol's 2% minimum.
+///
+/// The sample can miss entire runs between its three windows. The RLE encoder
+/// checks the full input even when the general Brotli search is skipped. Both
+/// produce standard Brotli streams, so the receiver needs no extra codec.
 #[must_use]
 pub fn compress(data: &[u8]) -> (Compression, Vec<u8>) {
     let limit = data.len() - data.len().div_ceil(BYTES_PER_SAVING);
     let packed = compression_quality(data)
         .and_then(|quality| brotli_compress(data, quality))
         .filter(|out| out.len() <= limit);
-    match packed {
+    let budget = packed.as_ref().map_or(limit, |out| out.len() - 1);
+    match rle::RleEncoder::encode(data, budget).or(packed) {
         Some(out) => (Compression::Brotli, out),
         None => (Compression::None, data.to_vec()),
     }
@@ -191,7 +198,7 @@ pub fn decompress(compression: Compression, data: &[u8], expected_len: usize) ->
             let mut sink = BoundedSink::new(expected_len);
             {
                 let mut writer = brotli::DecompressorWriter::new(&mut sink, 4096);
-                if writer.write_all(data).is_err() || writer.flush().is_err() {
+                if writer.write_all(data).is_err() || writer.close().is_err() {
                     return Err(Error::DecompressionFailed);
                 }
             }
@@ -529,6 +536,31 @@ mod tests {
         let (algorithm, packed) = compress(&data);
         assert_eq!(algorithm, Compression::None);
         assert_eq!(packed, data);
+    }
+
+    #[test]
+    fn runs_outside_the_probe_can_still_shrink_the_file() {
+        let mut data = noise(6 * PROBE_LEN, 42);
+        data[PROBE_LEN..2 * PROBE_LEN].fill(0xff);
+        assert_eq!(compression_quality(&data), None);
+
+        let (algorithm, packed) = compress(&data);
+        assert_eq!(algorithm, Compression::Brotli);
+        assert!(packed.len() < data.len() - PROBE_LEN + 64);
+        assert_eq!(decompress(algorithm, &packed, data.len()).unwrap(), data);
+    }
+
+    #[test]
+    fn the_smaller_brotli_stream_wins() {
+        let mut data = vec![0; 100_000];
+        for byte in [0, 1] {
+            data[50_000..].fill(byte);
+            let general = brotli_compress(&data, BROTLI_QUALITY).unwrap();
+            let runs = rle::RleEncoder::encode(&data, data.len()).unwrap();
+            let (algorithm, packed) = compress(&data);
+            assert_eq!(packed.len(), general.len().min(runs.len()));
+            assert_eq!(decompress(algorithm, &packed, data.len()).unwrap(), data);
+        }
     }
 
     #[test]
