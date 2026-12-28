@@ -183,6 +183,14 @@ const DENSE_MIN_MODULE_PX = 2;
 /** Profile descriptions, as the protocol reports them. */
 let PROFILES = [];
 
+/**
+ * How long after the start button a press on the code is not one to stop.
+ *
+ * The code takes the place of the button at once, so the second press of a
+ * double click on the button lands on it.
+ */
+const DOUBLE_CLICK_MS = 500;
+
 /** The running emission, or null. */
 let running = null;
 
@@ -401,19 +409,38 @@ async function measureRefresh() {
   return Math.min(360, Math.max(24, 1000 / median));
 }
 
+/** The transfer being prepared, from the button until the first code. */
+let preparing = null;
+
+/**
+ * Whether a transfer was stopped while it was being prepared.
+ *
+ * Preparing one waits several times, and the person can press Stop or leave
+ * fullscreen during any of them.
+ */
+async function abandoned(attempt) {
+  if (preparing === attempt) return false;
+  if (!preparing && !running) await exitFullscreen();
+  return true;
+}
+
 /** Starts painting. */
 async function start() {
   const file = ui.file.files?.[0];
   if (!file) return;
 
   const profile = PROFILES[ui.profile.selectedIndex];
+  const attempt = { profile, fullscreen: false, began: performance.now() };
+  preparing = attempt;
 
   // Show the stage and go fullscreen *before* measuring. The box the code has
   // to fit is the one it will actually be drawn in, and that box is not known
   // until the browser has finished changing its mind about window chrome.
   ui.stage.classList.add('showing');
   await enterFullscreen();
+  attempt.fullscreen = Boolean(document.fullscreenElement);
   await nextFrame();
+  if (await abandoned(attempt)) return;
 
   ui.stage.classList.toggle('dense', Boolean(profile.dense));
   const box = stageBox();
@@ -424,6 +451,7 @@ async function start() {
   // sign is a receiver that never finishes, which is a long way from the cause.
   if (cellPx < profile.minCellPx) {
     const alternative = PROFILES.find((other) => fitsOnScreen(other, box));
+    preparing = null;
     ui.stage.classList.remove('showing');
     await exitFullscreen();
     say(
@@ -446,10 +474,13 @@ async function start() {
   const session = crypto.getRandomValues(new Uint32Array(1))[0];
   try {
     const buffer = new Uint8Array(await file.arrayBuffer());
+    if (await abandoned(attempt)) return;
     emitter = profile.dense
       ? new DenseEmitter(file.name, buffer, profile.id, session)
       : new Emitter(file.name, buffer, profile.id, cellPx, session);
   } catch (error) {
+    if (await abandoned(attempt)) return;
+    preparing = null;
     ui.stage.classList.remove('showing');
     await exitFullscreen();
     say(t('cannotSend', { error: String(error) }), 'bad');
@@ -467,6 +498,7 @@ async function start() {
   const width = painted.width * scale;
   const height = painted.height * scale;
   const refresh = await measureRefresh();
+  if (await abandoned(attempt)) return;
 
   ui.canvas.width = width;
   ui.canvas.height = height;
@@ -499,8 +531,16 @@ async function start() {
     return;
   }
 
-  await keepAwake();
+  // Held apart until it is known to be wanted: a lock that arrives late must
+  // not take the place of one a newer transfer is holding.
+  const lock = await requestWake();
+  if (await abandoned(attempt)) {
+    lock?.release().catch(() => {});
+    return;
+  }
 
+  wakeLock = lock;
+  preparing = null;
   running = {
     emitter,
     context,
@@ -675,6 +715,7 @@ function sendLog(now, rate) {
 }
 
 function stop() {
+  preparing = null;
   if (running) {
     cancelAnimationFrame(running.raf);
     running = null;
@@ -706,12 +747,13 @@ async function enterFullscreen() {
 
 let wakeLock = null;
 
-async function keepAwake() {
+async function requestWake() {
   try {
-    wakeLock = await navigator.wakeLock?.request('screen');
+    return (await navigator.wakeLock?.request('screen')) ?? null;
   } catch {
     // A screen that sleeps halfway through costs the viewer some frames, and
     // the fountain code absorbs exactly that. Not worth an error.
+    return null;
   }
 }
 
@@ -740,11 +782,12 @@ ui.stop.addEventListener('click', stop);
 // A dense code has the whole screen, and the bar with the button on it is not
 // drawn over it.
 ui.canvas.addEventListener('click', () => {
-  if (running?.profile.dense) stop();
+  if (preparing && performance.now() - preparing.began < DOUBLE_CLICK_MS) return;
+  if ((running ?? preparing)?.profile.dense) stop();
 });
 
 document.addEventListener('fullscreenchange', () => {
-  if (!document.fullscreenElement && running) stop();
+  if (!document.fullscreenElement && (running || preparing?.fullscreen)) stop();
 });
 
 // Which profiles fit is a property of the window, and the window changes.

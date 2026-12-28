@@ -32,6 +32,8 @@ let denseReader = null;
 let receiver = null;
 let denseReceiver = null;
 let described = false;
+// Which format the transfer is in, once either receiver has taken any of it.
+let format = null;
 let slowdown = 1;
 let canvas = null;
 
@@ -150,11 +152,24 @@ function readCells(message, rgba, began) {
   );
 }
 
-/** Folds one reading into the transfer. */
+/**
+ * Folds one reading into the transfer.
+ *
+ * The first format taken is the only one taken. It is settled here because the
+ * page hears of it late, when it may already have sent readings of the other.
+ */
 function absorb(message) {
+  const offered = message.dense ? 'dense' : 'cells';
+  if (message.readable && format !== null && format !== offered) {
+    const report = { outcome: 'wrongSession', tilesRead: 0, tilesLost: 0, tilesReadAgain: 0 };
+    self.postMessage({ type: 'report', id: message.id, report });
+    return;
+  }
+
   const into = message.dense ? denseReceiver : receiver;
   const began = performance.now();
   const report = JSON.parse(into.absorb(new Uint8Array(message.reading)));
+  if (report.outcome === 'decoded' || report.outcome === 'duplicate') format ??= offered;
   report.absorbMs = performance.now() - began;
 
   // The name and size arrive with the first manifest, and the page wants them
@@ -183,6 +198,7 @@ self.onmessage = async (event) => {
           receiver = new Receiver(undefined);
           denseReceiver = new DenseReceiver();
           described = false;
+          format = null;
         } else {
           reader = new Reader();
           denseReader = new DenseReader();
