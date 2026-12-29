@@ -54,9 +54,12 @@ const BROTLI_QUALITY_FAST: u32 = 9;
 /// Bytes in each of the samples used to judge whether input will shrink.
 const PROBE_LEN: usize = 32 * 1024;
 
-/// A sample can miss repetitions elsewhere in the file. Below 1% try only
-/// the cheaper search, and below 0.75% skip it. The final 2% rule still holds.
+/// The repeated-block test saves about 0.89% on the samples but 17% overall.
+/// A 0.75% cutoff catches cases like this while skipping the general Brotli
+/// search for near-zero gains. The 2% minimum applies to the whole file.
 const MIN_PROBE_GAIN: f64 = 0.0075;
+
+/// Below 1%, use quality 9 to limit the cost of unsuccessful searches.
 const FULL_SEARCH_GAIN: f64 = 0.01;
 
 /// Compression algorithms (`SPEC.md` §7.2).
@@ -621,10 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn a_large_file_that_will_not_shrink_is_not_searched() {
-        // Three megabytes of photograph take Brotli many seconds to find
-        // nothing in, with the sending page frozen. A look at three samples
-        // says the same thing in milliseconds.
+    fn a_weak_probe_skips_the_general_brotli_search() {
         let data = noise(400_000, 0x9E37_79B9);
         assert_eq!(compression_quality(&data), None);
         let (algorithm, packed) = compress(&data);
