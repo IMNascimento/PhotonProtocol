@@ -65,6 +65,10 @@ those as its camera, in 2.2 s. The model has flattered before.
 
 ### Fixed
 
+- Selecting a new file clears the previous transfer summary. The receiving
+  page recognises BMP and JSON downloads and previews BMP images.
+- The receiver rejects a truncated Brotli stream even if it has already
+  produced the expected number of bytes.
 - **No real capture ever decoded, and this is why.** The classifier decided a
   cell's shape by luma and its colour afterwards. The palette's blue has a
   quarter of the luma of its white, so through a lens that blurs at all, a blue
@@ -98,6 +102,8 @@ those as its camera, in 2.2 s. The model has flattered before.
 
 ### Added
 
+- Both WebAssembly emitters report the payload size. The sending page shows
+  the original and compressed sizes when the file shrinks.
 - `P4-balanced`, profile `0x04`: the alphabet and parity of `P1-conservative`
   on a 128-cell grid, carrying 4931 bytes a frame. The profiles were cut for
   cameras that record 4K and a browser is usually given 1080p, at which
@@ -128,6 +134,9 @@ those as its camera, in 2.2 s. The model has flattered before.
 
 ### Changed
 
+- The sender can find repeated blocks and runs of identical bytes missed by
+  the three compression samples. It still uses Brotli only when it saves at
+  least 2% of the whole file. See `docs/benchmarks/compression.md`.
 - `SPEC.md` is draft 0.2. The wire format of the existing profiles is
   unchanged. `S_min` falls to 4 and 6 pixels, the default profile becomes
   `P1-conservative`, display timing is given in time rather than refreshes, and
