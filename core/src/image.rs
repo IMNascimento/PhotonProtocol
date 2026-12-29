@@ -230,78 +230,6 @@ fn split_coordinate(value: f64) -> (u32, f32) {
     (floor as u32, (value - floor) as f32)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_coordinate_separates_the_parts() {
-        let (whole, fraction) = split_coordinate(7.25);
-        assert_eq!(whole, 7);
-        assert!((fraction - 0.25).abs() < 1e-6);
-
-        let (whole, fraction) = split_coordinate(0.0);
-        assert_eq!(whole, 0);
-        assert!(fraction.abs() < 1e-6);
-    }
-
-    #[test]
-    fn pixels_round_trip() {
-        let mut img = RgbImage::filled(4, 3, Rgb::BLACK);
-        assert_eq!(img.width(), 4);
-        assert_eq!(img.height(), 3);
-        img.set(2, 1, Rgb::new(10, 20, 30));
-        assert_eq!(img.get(2, 1), Rgb::new(10, 20, 30));
-        assert_eq!(img.get(0, 0), Rgb::BLACK);
-    }
-
-    #[test]
-    fn out_of_range_access_is_inert() {
-        let mut img = RgbImage::filled(2, 2, Rgb::WHITE);
-        img.set(9, 9, Rgb::BLACK);
-        assert_eq!(img.get(9, 9), Rgb::BLACK);
-        assert_eq!(img.as_raw().len(), 2 * 2 * 3);
-    }
-
-    #[test]
-    fn from_raw_rejects_a_mismatched_buffer() {
-        assert!(RgbImage::from_raw(2, 2, vec![0; 11]).is_none());
-        assert!(RgbImage::from_raw(2, 2, vec![0; 12]).is_some());
-    }
-
-    #[test]
-    fn bilinear_sampling_interpolates() {
-        let mut img = RgbImage::filled(2, 1, Rgb::BLACK);
-        img.set(0, 0, Rgb::new(0, 0, 0));
-        img.set(1, 0, Rgb::new(255, 255, 255));
-
-        let mid = img.sample_bilinear(0.5, 0.0);
-        assert!((mid.r - 0.5).abs() < 0.01, "{mid:?}");
-
-        let left = img.sample_bilinear(0.0, 0.0);
-        assert!(left.r < 0.01, "{left:?}");
-    }
-
-    #[test]
-    fn sampling_outside_clamps_to_the_edge() {
-        // A false black rim would read as ink to the classifier, so the edge
-        // must extend rather than fall away.
-        let img = RgbImage::filled(2, 2, Rgb::WHITE);
-        let outside = img.sample_bilinear(-5.0, -5.0);
-        assert!(outside.r > 0.99, "{outside:?}");
-        let far = img.sample_bilinear(50.0, 50.0);
-        assert!(far.r > 0.99, "{far:?}");
-    }
-
-    #[test]
-    fn fill_rect_clips() {
-        let mut img = RgbImage::filled(3, 3, Rgb::BLACK);
-        img.fill_rect(1, 1, 10, 10, Rgb::WHITE);
-        assert_eq!(img.get(2, 2), Rgb::WHITE);
-        assert_eq!(img.get(0, 0), Rgb::BLACK);
-    }
-}
-
 /// An 8-bit brightness image.
 ///
 /// Finding a frame is a question about light and dark. Asking it of three
@@ -373,5 +301,77 @@ impl Gray {
             }
         }
         Self { width, height, data }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_coordinate_separates_the_parts() {
+        let (whole, fraction) = split_coordinate(7.25);
+        assert_eq!(whole, 7);
+        assert!((fraction - 0.25).abs() < 1e-6);
+
+        let (whole, fraction) = split_coordinate(0.0);
+        assert_eq!(whole, 0);
+        assert!(fraction.abs() < 1e-6);
+    }
+
+    #[test]
+    fn pixels_round_trip() {
+        let mut img = RgbImage::filled(4, 3, Rgb::BLACK);
+        assert_eq!(img.width(), 4);
+        assert_eq!(img.height(), 3);
+        img.set(2, 1, Rgb::new(10, 20, 30));
+        assert_eq!(img.get(2, 1), Rgb::new(10, 20, 30));
+        assert_eq!(img.get(0, 0), Rgb::BLACK);
+    }
+
+    #[test]
+    fn out_of_range_access_is_inert() {
+        let mut img = RgbImage::filled(2, 2, Rgb::WHITE);
+        img.set(9, 9, Rgb::BLACK);
+        assert_eq!(img.get(9, 9), Rgb::BLACK);
+        assert_eq!(img.as_raw().len(), 2 * 2 * 3);
+    }
+
+    #[test]
+    fn from_raw_rejects_a_mismatched_buffer() {
+        assert!(RgbImage::from_raw(2, 2, vec![0; 11]).is_none());
+        assert!(RgbImage::from_raw(2, 2, vec![0; 12]).is_some());
+    }
+
+    #[test]
+    fn bilinear_sampling_interpolates() {
+        let mut img = RgbImage::filled(2, 1, Rgb::BLACK);
+        img.set(0, 0, Rgb::new(0, 0, 0));
+        img.set(1, 0, Rgb::new(255, 255, 255));
+
+        let mid = img.sample_bilinear(0.5, 0.0);
+        assert!((mid.r - 0.5).abs() < 0.01, "{mid:?}");
+
+        let left = img.sample_bilinear(0.0, 0.0);
+        assert!(left.r < 0.01, "{left:?}");
+    }
+
+    #[test]
+    fn sampling_outside_clamps_to_the_edge() {
+        // A false black rim would read as ink to the classifier, so the edge
+        // must extend rather than fall away.
+        let img = RgbImage::filled(2, 2, Rgb::WHITE);
+        let outside = img.sample_bilinear(-5.0, -5.0);
+        assert!(outside.r > 0.99, "{outside:?}");
+        let far = img.sample_bilinear(50.0, 50.0);
+        assert!(far.r > 0.99, "{far:?}");
+    }
+
+    #[test]
+    fn fill_rect_clips() {
+        let mut img = RgbImage::filled(3, 3, Rgb::BLACK);
+        img.fill_rect(1, 1, 10, 10, Rgb::WHITE);
+        assert_eq!(img.get(2, 2), Rgb::WHITE);
+        assert_eq!(img.get(0, 0), Rgb::BLACK);
     }
 }

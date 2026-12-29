@@ -12,6 +12,8 @@
 //! and a decompressed size — one of which will be used to write to a disk and
 //! the other to allocate memory.
 
+mod rle;
+
 use std::io::Write;
 
 use sha2::{Digest, Sha256};
@@ -36,9 +38,8 @@ pub const BROTLI_QUALITY: u32 = 11;
 /// Brotli window size, as a base-2 logarithm.
 pub const BROTLI_WINDOW: u32 = 22;
 
-/// Compression must save at least this fraction to be worth declaring
-/// (`SPEC.md` §7.2).
-const MIN_COMPRESSION_GAIN: f64 = 0.02;
+/// Save at least one byte per 50 input bytes (2%, `SPEC.md` §7.2).
+const BYTES_PER_SAVING: usize = 50;
 
 /// Input above which the search is eased off.
 ///
@@ -47,11 +48,19 @@ const MIN_COMPRESSION_GAIN: f64 = 0.02;
 /// one it is the sender sitting frozen before the first code goes up.
 const LARGE_INPUT: usize = 512 * 1024;
 
-/// Brotli quality for input above [`LARGE_INPUT`].
-const BROTLI_QUALITY_LARGE: u32 = 9;
+/// Limit the search on large files and on samples that barely shrink.
+const BROTLI_QUALITY_FAST: u32 = 9;
 
 /// Bytes in each of the samples used to judge whether input will shrink.
 const PROBE_LEN: usize = 32 * 1024;
+
+/// The repeated-block test saves about 0.89% on the samples but 17% overall.
+/// A 0.75% cutoff catches cases like this while skipping the general Brotli
+/// search for near-zero gains. The 2% minimum applies to the whole file.
+const MIN_PROBE_GAIN: f64 = 0.0075;
+
+/// Below 1%, use quality 9 to limit the cost of unsuccessful searches.
+const FULL_SEARCH_GAIN: f64 = 0.01;
 
 /// Compression algorithms (`SPEC.md` §7.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,23 +117,25 @@ pub fn digest(data: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Compresses a payload, or declines to.
+/// Keeps the smallest lossless payload that meets the protocol's 2% minimum.
 ///
-/// Returns the algorithm actually used alongside the bytes. Input that is
-/// already compressed — a JPEG, an MP4, a ZIP, anything encrypted — does not
-/// shrink, and spending a pass on it to gain half a percent would only add a
-/// decompression step and a way to fail.
+/// The sample can miss entire runs between its three windows. The RLE encoder
+/// checks the full input even when the general Brotli search is skipped. Both
+/// produce standard Brotli streams, so the receiver needs no extra codec.
 #[must_use]
 pub fn compress(data: &[u8]) -> (Compression, Vec<u8>) {
-    // Find out cheaply whether there is anything to gain before spending the
-    // effort. Most of what people send is a photograph, which is compressed
-    // already; searching three megabytes of it as hard as Brotli can takes
-    // many seconds in a browser, with the page frozen, to save nothing.
-    if !looks_compressible(data) {
-        return (Compression::None, data.to_vec());
+    let limit = data.len() - data.len().div_ceil(BYTES_PER_SAVING);
+    let packed = compression_quality(data)
+        .and_then(|quality| brotli_compress(data, quality))
+        .filter(|out| out.len() <= limit);
+    let budget = packed.as_ref().map_or(limit, |out| out.len() - 1);
+    match rle::RleEncoder::encode(data, budget).or(packed) {
+        Some(out) => (Compression::Brotli, out),
+        None => (Compression::None, data.to_vec()),
     }
+}
 
-    let quality = if data.len() > LARGE_INPUT { BROTLI_QUALITY_LARGE } else { BROTLI_QUALITY };
+fn brotli_compress(mut data: &[u8], quality: u32) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let params = brotli::enc::BrotliEncoderParams {
         quality: i32::try_from(quality).unwrap_or(11),
@@ -132,51 +143,37 @@ pub fn compress(data: &[u8]) -> (Compression, Vec<u8>) {
         ..Default::default()
     };
 
-    let mut input = data;
-    if brotli::BrotliCompress(&mut input, &mut out, &params).is_err() {
-        return (Compression::None, data.to_vec());
-    }
-
-    let threshold = (data.len() as f64) * (1.0 - MIN_COMPRESSION_GAIN);
-    if (out.len() as f64) <= threshold {
-        (Compression::Brotli, out)
-    } else {
-        (Compression::None, data.to_vec())
-    }
+    brotli::BrotliCompress(&mut data, &mut out, &params).ok()?;
+    Some(out)
 }
 
-/// Whether a quick look says the input will shrink.
-///
-/// Three samples — the start, the middle and the end — compressed at a low
-/// effort. Input that does not shrink at all that way will not shrink enough to
-/// matter any other way, and the samples cost milliseconds.
-fn looks_compressible(data: &[u8]) -> bool {
+/// Pick a Brotli quality from a cheap sample of the start, middle and end.
+fn compression_quality(data: &[u8]) -> Option<u32> {
+    let quality = if data.len() > LARGE_INPUT { BROTLI_QUALITY_FAST } else { BROTLI_QUALITY };
     if data.len() <= 3 * PROBE_LEN {
-        return true;
+        return Some(quality);
     }
 
     let middle = data.len() / 2 - PROBE_LEN / 2;
     let samples =
         [&data[..PROBE_LEN], &data[middle..middle + PROBE_LEN], &data[data.len() - PROBE_LEN..]];
 
-    let params = brotli::enc::BrotliEncoderParams {
-        quality: 4,
-        lgwin: i32::try_from(BROTLI_WINDOW).unwrap_or(22),
-        ..Default::default()
-    };
-
     let mut packed = 0usize;
-    for mut sample in samples {
-        let mut out = Vec::new();
-        if brotli::BrotliCompress(&mut sample, &mut out, &params).is_err() {
-            return true;
-        }
+    for sample in samples {
+        let Some(out) = brotli_compress(sample, 4) else {
+            return Some(quality);
+        };
         packed += out.len();
     }
 
-    // Generous: the full search finds more than this quick one does, and a
-    // wasted attempt costs time where a missed one costs throughput.
-    (packed as f64) < (3 * PROBE_LEN) as f64 * (1.0 - MIN_COMPRESSION_GAIN / 2.0)
+    let gain = 1.0 - packed as f64 / (3 * PROBE_LEN) as f64;
+    if gain < MIN_PROBE_GAIN {
+        None
+    } else if gain < FULL_SEARCH_GAIN {
+        Some(BROTLI_QUALITY_FAST)
+    } else {
+        Some(quality)
+    }
 }
 
 /// Decompresses a payload, refusing to exceed `expected_len`.
@@ -204,7 +201,7 @@ pub fn decompress(compression: Compression, data: &[u8], expected_len: usize) ->
             let mut sink = BoundedSink::new(expected_len);
             {
                 let mut writer = brotli::DecompressorWriter::new(&mut sink, 4096);
-                if writer.write_all(data).is_err() || writer.flush().is_err() {
+                if writer.write_all(data).is_err() || writer.close().is_err() {
                     return Err(Error::DecompressionFailed);
                 }
             }
@@ -338,6 +335,12 @@ impl Manifest {
         Ok(Self { compression, original_size, sha256, oti, name })
     }
 
+    /// File bytes carried by RaptorQ after compression, before error correction.
+    #[must_use]
+    pub fn payload_size(&self) -> u64 {
+        raptorq::ObjectTransmissionInformation::deserialize(&self.oti).transfer_length()
+    }
+
     /// Bytes this manifest occupies.
     #[must_use]
     pub fn encoded_len(&self) -> usize {
@@ -457,6 +460,7 @@ mod tests {
         let encoded = manifest.encode().unwrap();
         assert_eq!(Manifest::decode(&encoded).unwrap(), manifest);
         assert_eq!(manifest.encoded_len(), encoded.len());
+        assert_eq!(manifest.payload_size(), 524_288);
     }
 
     #[test]
@@ -504,18 +508,76 @@ mod tests {
         assert_eq!(decompress(algorithm, &packed, data.len()).unwrap(), data);
     }
 
-    #[test]
-    fn incompressible_input_is_left_alone() {
-        // Most of what people actually send is already compressed. Declaring an
-        // algorithm that gains nothing would only add a way to fail.
-        let mut state = 0x1234_5678u32;
-        let data: Vec<u8> = (0..20_000)
+    fn noise(len: usize, mut state: u32) -> Vec<u8> {
+        (0..len)
             .map(|_| {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 u8::try_from(state >> 24).unwrap_or(0)
             })
-            .collect();
+            .collect()
+    }
 
+    #[test]
+    fn a_clear_gain_uses_the_usual_quality_on_each_side_of_the_size_limit() {
+        assert_eq!(compression_quality(&vec![0; LARGE_INPUT]), Some(BROTLI_QUALITY));
+        assert_eq!(compression_quality(&vec![0; LARGE_INPUT + 1]), Some(BROTLI_QUALITY_FAST));
+    }
+
+    #[test]
+    fn a_modest_probe_gain_can_hide_a_repeated_block() {
+        // Only a short run of zeros is visible to the probe. The repeated
+        // block between samples is where most of the savings come from.
+        let mut data = noise(6 * PROBE_LEN, 0x1234_5678);
+        data[..900].fill(0);
+        data.copy_within(..PROBE_LEN, PROBE_LEN);
+
+        let (algorithm, packed) = compress(&data);
+        assert_eq!(algorithm, Compression::Brotli);
+        assert!(packed.len() < data.len() - PROBE_LEN / 2);
+        assert_eq!(decompress(algorithm, &packed, data.len()).unwrap(), data);
+    }
+
+    #[test]
+    fn a_small_probe_gain_does_not_lower_the_minimum_for_the_file() {
+        let mut data = noise(6 * PROBE_LEN, 0x1234_5678);
+        data[..900].fill(0);
+
+        assert_eq!(compression_quality(&data), Some(BROTLI_QUALITY_FAST));
+        let (algorithm, packed) = compress(&data);
+        assert_eq!(algorithm, Compression::None);
+        assert_eq!(packed, data);
+    }
+
+    #[test]
+    fn runs_outside_the_probe_can_still_shrink_the_file() {
+        let mut data = noise(6 * PROBE_LEN, 42);
+        data[PROBE_LEN..2 * PROBE_LEN].fill(0xff);
+        assert_eq!(compression_quality(&data), None);
+
+        let (algorithm, packed) = compress(&data);
+        assert_eq!(algorithm, Compression::Brotli);
+        assert!(packed.len() < data.len() - PROBE_LEN + 64);
+        assert_eq!(decompress(algorithm, &packed, data.len()).unwrap(), data);
+    }
+
+    #[test]
+    fn the_smaller_brotli_stream_wins() {
+        let mut data = vec![0; 100_000];
+        for byte in [0, 1] {
+            data[50_000..].fill(byte);
+            let general = brotli_compress(&data, BROTLI_QUALITY).unwrap();
+            let runs = rle::RleEncoder::encode(&data, data.len()).unwrap();
+            let (algorithm, packed) = compress(&data);
+            assert_eq!(packed.len(), general.len().min(runs.len()));
+            assert_eq!(decompress(algorithm, &packed, data.len()).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn incompressible_input_is_left_alone() {
+        // Most of what people actually send is already compressed. Declaring an
+        // algorithm that gains nothing would only add a way to fail.
+        let data = noise(20_000, 0x1234_5678);
         let (algorithm, packed) = compress(&data);
         assert_eq!(algorithm, Compression::None);
         assert_eq!(packed, data);
@@ -562,19 +624,9 @@ mod tests {
     }
 
     #[test]
-    fn a_large_file_that_will_not_shrink_is_not_searched() {
-        // Three megabytes of photograph take Brotli many seconds to find
-        // nothing in, with the sending page frozen. A look at three samples
-        // says the same thing in milliseconds.
-        let mut state = 0x9E37_79B9u32;
-        let data: Vec<u8> = (0..400_000)
-            .map(|_| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                u8::try_from(state >> 24).unwrap_or(0)
-            })
-            .collect();
-
-        assert!(!looks_compressible(&data));
+    fn a_weak_probe_skips_the_general_brotli_search() {
+        let data = noise(400_000, 0x9E37_79B9);
+        assert_eq!(compression_quality(&data), None);
         let (algorithm, packed) = compress(&data);
         assert_eq!(algorithm, Compression::None);
         assert_eq!(packed, data);
@@ -584,7 +636,7 @@ mod tests {
     fn a_large_file_that_will_shrink_still_does() {
         let data: Vec<u8> =
             (0..700_000).map(|i| b"the quick brown fox jumps over "[i % 31]).collect();
-        assert!(looks_compressible(&data));
+        assert_eq!(compression_quality(&data), Some(BROTLI_QUALITY_FAST));
 
         let (algorithm, packed) = compress(&data);
         assert_eq!(algorithm, Compression::Brotli);

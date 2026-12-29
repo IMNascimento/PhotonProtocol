@@ -144,9 +144,13 @@ impl Emitter {
     pub fn manifest(&self) -> String {
         let manifest = self.transmitter.manifest();
         format!(
-            r#"{{"name":"{}","originalSize":{},"compression":"{:?}","symbolsPerFrame":{}}}"#,
+            concat!(
+                r#"{{"name":"{}","originalSize":{},"payloadSize":{},"#,
+                r#""compression":"{:?}","symbolsPerFrame":{}}}"#,
+            ),
             manifest.name.replace('"', "\\\""),
             manifest.original_size,
+            manifest.payload_size(),
             manifest.compression,
             self.transmitter.symbols_per_frame(),
         )
@@ -536,9 +540,13 @@ impl DenseEmitter {
     pub fn manifest(&self) -> String {
         let manifest = self.transmitter.manifest();
         format!(
-            r#"{{"name":"{}","originalSize":{},"compression":"{:?}","bytesPerFrame":{}}}"#,
+            concat!(
+                r#"{{"name":"{}","originalSize":{},"payloadSize":{},"#,
+                r#""compression":"{:?}","bytesPerFrame":{}}}"#,
+            ),
             manifest.name.replace('"', "\\\""),
             manifest.original_size,
+            manifest.payload_size(),
             manifest.compression,
             self.transmitter.layout().bytes_per_frame(),
         )
@@ -765,6 +773,19 @@ mod tests {
     fn bindings_report_the_core_versions() {
         assert_eq!(protocol_version(), PROTOCOL_VERSION);
         assert_eq!(spec_version(), SPEC_VERSION);
+    }
+
+    #[test]
+    fn both_emitters_report_the_original_and_packed_sizes() {
+        let file = vec![42; 100_000];
+        let (_, packed) = photon_core::file::compress(&file);
+        assert!(packed.len() < file.len());
+        let regular = Emitter::new("flat.bin", &file, 0x02, 8, 1).unwrap();
+        let dense = DenseEmitter::new("flat.bin", &file, 0x12, 1).unwrap();
+        for json in [regular.manifest(), dense.manifest()] {
+            assert!(json.contains(&format!(r#""originalSize":{},"#, file.len())));
+            assert!(json.contains(&format!(r#""payloadSize":{},"#, packed.len())));
+        }
     }
 
     #[test]

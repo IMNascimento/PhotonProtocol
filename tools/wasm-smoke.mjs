@@ -69,6 +69,7 @@ const manifest = JSON.parse(emitter.manifest());
 
 check(manifest.name === 'smoke.txt', 'the manifest carries the file name');
 check(manifest.originalSize === source.length, 'the manifest carries the original size');
+check(manifest.payloadSize === source.length, 'an uncompressed payload keeps its size');
 check(side > 0, 'the emitter reports a frame size');
 
 const receiver = new photon.Receiver(profile.id);
@@ -105,6 +106,10 @@ check(
 {
   const dense = denseProfiles[1];
   const sender = new photon.DenseEmitter('smoke.bin', source, dense.id, 0x0badc0de);
+  check(
+    JSON.parse(sender.manifest()).payloadSize === source.length,
+    'the dense emitter reports the same payload size',
+  );
   const [wide, tall] = [sender.width(), sender.height()];
   check(wide === dense.width + 2 * dense.quiet, 'a dense frame is as wide as its modules and margin');
 
@@ -146,6 +151,22 @@ check(
     denseRefused = true;
   }
   check(denseRefused, 'a profile of cells is refused by the dense emitter');
+}
+
+// When the input shrinks, reporting the original size twice must fail.
+{
+  const flat = Buffer.alloc(100_000, 42);
+  const regular = new photon.Emitter('flat.bin', flat, profile.id, 8, 1);
+  const dense = new photon.DenseEmitter('flat.bin', flat, denseProfiles[1].id, 1);
+  for (const [name, sender] of [['regular', regular], ['dense', dense]]) {
+    const { originalSize, payloadSize } = JSON.parse(sender.manifest());
+    check(
+      originalSize === flat.length && Number.isInteger(payloadSize) &&
+        payloadSize > 0 && payloadSize < originalSize,
+      `the ${name} emitter reports a smaller payload for compressible input`,
+    );
+    sender.free();
+  }
 }
 
 console.log('rejecting bad input');

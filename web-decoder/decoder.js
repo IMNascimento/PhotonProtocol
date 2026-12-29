@@ -1145,9 +1145,11 @@ function mediaType(name) {
       png: 'image/png',
       gif: 'image/gif',
       webp: 'image/webp',
+      bmp: 'image/bmp',
       svg: 'image/svg+xml',
       pdf: 'application/pdf',
       txt: 'text/plain',
+      json: 'application/json',
       mp4: 'video/mp4',
       mp3: 'audio/mpeg',
     }[extension] ?? 'application/octet-stream'
