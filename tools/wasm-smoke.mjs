@@ -153,6 +153,22 @@ check(
   check(denseRefused, 'a profile of cells is refused by the dense emitter');
 }
 
+// When the input shrinks, reporting the original size twice must fail.
+{
+  const flat = Buffer.alloc(100_000, 42);
+  const regular = new photon.Emitter('flat.bin', flat, profile.id, 8, 1);
+  const dense = new photon.DenseEmitter('flat.bin', flat, denseProfiles[1].id, 1);
+  for (const [name, sender] of [['regular', regular], ['dense', dense]]) {
+    const { originalSize, payloadSize } = JSON.parse(sender.manifest());
+    check(
+      originalSize === flat.length && Number.isInteger(payloadSize) &&
+        payloadSize > 0 && payloadSize < originalSize,
+      `the ${name} emitter reports a smaller payload for compressible input`,
+    );
+    sender.free();
+  }
+}
+
 console.log('rejecting bad input');
 let refused = false;
 try {
